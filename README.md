@@ -83,6 +83,12 @@ Run these commands from the repository root in Slurm allocations.
    logs. The uploader checks each W&B artifact manifest after upload.
    To archive a job log independently of any checkpoint, use
    `python3 reproduction/upload.py teacher --logs-only --log /path/to/job.out --train-run-id ID`.
+   To archive the final event files and eval configuration, use
+   `python3 reproduction/upload.py teacher --events-only --train-run-id ID`.
+   CPU artifact jobs here use `wandb==0.23.1`. Set `OPD_ROOT` in the
+   training containers and pass the same directory as `--root` to
+   pin_teacher.py and upload.py if keeping runs under a different path.
+   The root must contain the models, data and any required runtime archive.
    Miles itself streams train, rollout, evaluation, performance and system
    metrics to the project while training.
 

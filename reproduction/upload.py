@@ -72,16 +72,66 @@ def checkpoint_files(folder, iteration, scratch):
         key = f"rollout/{iteration}/{component}/state.pt"
         if component in {"data_source", "executor"} or (folder / key).is_file():
             files[key] = folder / key
+    prefix = f"rollout/{iteration}/debug_events"
+    if (folder / prefix).is_dir():
+        files.update(event_files(folder, prefix, scratch))
     files["eval_dapo_heldout.yaml"] = folder / "eval_dapo_heldout.yaml"
     return files
 
 
-def sanitize_logs(logs, scratch):
+def private_values():
     secrets = {v for k, v in os.environ.items() if k.endswith(("_API_KEY", "_TOKEN", "_PASSWORD")) and v}
     try:
         secrets.update(row[2] for row in netrc.netrc().hosts.values() if row[2])
     except FileNotFoundError:
         pass
+    return secrets
+
+
+def event_files(folder, prefix, scratch):
+    secrets = private_values()
+
+    def clean(value):
+        if isinstance(value, dict):
+            result = {}
+            for k, v in value.items():
+                private = SENSITIVE.search(k + "=") or any(s in k for s in secrets)
+                result[clean(k)] = "[redacted]" if private else clean(v)
+            return result
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        if isinstance(value, str):
+            if (any(s in value for s in secrets) or SENSITIVE.search(value)
+                    or "PRIVATE KEY" in value):
+                return "[redacted]"
+        return value
+
+    # Only the specific flat event directory for this run or checkpoint.
+    directory = folder / prefix
+    files = {}
+    for name in sorted(os.listdir(directory)):
+        if not re.fullmatch(r"[\w.-]+\.jsonl", name):
+            raise ValueError(f"Unexpected event filename {name!r}")
+        source = directory / name
+        file_size(source)
+        dest = scratch / name
+        with source.open() as src, dest.open("x") as dst:
+            for line in src:
+                try:
+                    item = clean(json.loads(line))
+                except json.JSONDecodeError:
+                    if line.endswith("\n"):
+                        raise
+                    item = {"truncated": True}
+                dst.write(json.dumps(item, ensure_ascii=False) + "\n")
+        files[f"{prefix}/{name}"] = dest
+    if not files:
+        raise ValueError(f"Missing events in {directory}")
+    return files
+
+
+def sanitize_logs(logs, scratch):
+    secrets = private_values()
     files = {}
     for index, log in enumerate(logs):
         file_size(log)
@@ -125,7 +175,7 @@ def archive(opts, scratch):
     label = f"qwen35-{opts.phase}"
     metadata = {"phase": opts.phase}
     artifacts = []
-    if opts.logs_only:
+    if opts.logs_only or opts.events_only:
         label += f"-{opts.train_run_id}"
     if opts.iteration is not None:
         label += f"-iter-{opts.iteration:07d}"
@@ -140,7 +190,12 @@ def archive(opts, scratch):
         assert (metadata["train_count"], metadata["eval_count"]) == (16886, 512)
     if opts.log:
         artifacts.append((label + "-logs", "logs", sanitize_logs(opts.log, scratch)))
-    if opts.phase != "inputs" and not opts.logs_only:
+    if opts.events_only:
+        folder = opts.root / opts.phase
+        files = event_files(folder, "events", scratch)
+        files["eval_dapo_heldout.yaml"] = folder / "eval_dapo_heldout.yaml"
+        artifacts.append((label + "-events", "events", files))
+    elif opts.phase != "inputs" and not opts.logs_only:
         folder = "models/Qwen3.5-35B-A3B_torch_dist" if opts.phase == "base" else opts.phase
         artifacts.append((label, "model", checkpoint_files(opts.root / folder, opts.iteration, scratch)))
     for name, kind, files in artifacts:
@@ -176,9 +231,13 @@ def main():
     parser.add_argument("--log", action="append", type=Path, default=[])
     parser.add_argument("--train-run-id")
     parser.add_argument("--logs-only", action="store_true", help="Archive a completed job log separately from its saves")
+    parser.add_argument("--events-only", action="store_true", help="Archive completed per-rank events and eval YAML")
     parser.add_argument("--dry-run", action="store_true")
     opts = parser.parse_args()
-    if opts.logs_only:
+    if opts.events_only:
+        if opts.phase not in SAVES or opts.iteration is not None or opts.logs_only or not opts.train_run_id:
+            parser.error("Use PHASE --events-only --train-run-id ID without an iteration")
+    elif opts.logs_only:
         if opts.phase not in SAVES or opts.iteration is not None or not opts.log or not opts.train_run_id:
             parser.error("Use PHASE --logs-only --log PATH --train-run-id ID without an iteration")
     elif opts.phase in SAVES and opts.iteration not in SAVES[opts.phase]:
