@@ -125,6 +125,8 @@ def archive(opts, scratch):
     label = f"qwen35-{opts.phase}"
     metadata = {"phase": opts.phase}
     artifacts = []
+    if opts.logs_only:
+        label += f"-{opts.train_run_id}"
     if opts.iteration is not None:
         label += f"-iter-{opts.iteration:07d}"
         metadata.update(iteration=opts.iteration, completed_updates=opts.iteration + 1)
@@ -138,7 +140,7 @@ def archive(opts, scratch):
         assert (metadata["train_count"], metadata["eval_count"]) == (16886, 512)
     if opts.log:
         artifacts.append((label + "-logs", "logs", sanitize_logs(opts.log, scratch)))
-    if opts.phase != "inputs":
+    if opts.phase != "inputs" and not opts.logs_only:
         folder = "models/Qwen3.5-35B-A3B_torch_dist" if opts.phase == "base" else opts.phase
         artifacts.append((label, "model", checkpoint_files(opts.root / folder, opts.iteration, scratch)))
     for name, kind, files in artifacts:
@@ -173,9 +175,13 @@ def main():
     parser.add_argument("--root", type=Path, default=Path("/storage/miles-opd"))
     parser.add_argument("--log", action="append", type=Path, default=[])
     parser.add_argument("--train-run-id")
+    parser.add_argument("--logs-only", action="store_true", help="Archive a completed job log separately from its saves")
     parser.add_argument("--dry-run", action="store_true")
     opts = parser.parse_args()
-    if opts.phase in SAVES and opts.iteration not in SAVES[opts.phase]:
+    if opts.logs_only:
+        if opts.phase not in SAVES or opts.iteration is not None or not opts.log or not opts.train_run_id:
+            parser.error("Use PHASE --logs-only --log PATH --train-run-id ID without an iteration")
+    elif opts.phase in SAVES and opts.iteration not in SAVES[opts.phase]:
         parser.error(f"Choose a saved iteration in {SAVES[opts.phase]}")
     if opts.phase not in SAVES and opts.iteration is not None:
         parser.error("inputs and base have no iteration")

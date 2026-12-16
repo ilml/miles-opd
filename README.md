@@ -81,6 +81,8 @@ Run these commands from the repository root in Slurm allocations.
    4, 9, 14, 19 and the students at 4, 9, 11. Add `--train-run-id ID`
    for provenance and repeated `--log /path/to/completed.log` for text
    logs. The uploader checks each W&B artifact manifest after upload.
+   To archive a job log independently of any checkpoint, use
+   `python3 reproduction/upload.py teacher --logs-only --log /path/to/job.out --train-run-id ID`.
    Miles itself streams train, rollout, evaluation, performance and system
    metrics to the project while training.
 
