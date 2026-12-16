@@ -79,6 +79,24 @@ else:
     raise SystemExit("Expected two nodes with four GPUs per node")
 ray.shutdown()
 PY
+# Request one additional recovery checkpoint near the end of a batch slot.
+# The Ray driver runs on the head, so the sentinel belongs on its local /tmp.
+if [[ ${SLURM_JOB_PARTITION:-batch} == batch ]]; then
+    export OPD_SAVE_TRIGGER="$XDG_CACHE_HOME/save-$phase-$BASHPID"
+    now=$(date +%s)
+    end=${SLURM_JOB_END_TIME:-$(( ${SLURM_JOB_START_TIME:-now} + 4 * 3600 ))}
+    delay=$((end - now - 75 * 60))
+    echo "Requesting one recovery checkpoint in $((delay > 0 ? delay : 0)) seconds"
+    python3 - "$delay" "$OPD_SAVE_TRIGGER" <<'PY' &
+import sys, time
+from pathlib import Path
+time.sleep(max(0, int(sys.argv[1])))
+Path(sys.argv[2]).touch(exist_ok=False)
+print("Requested recovery checkpoint", flush=True)
+PY
+    timer=$!
+    trap 'kill "$timer" 2>/dev/null || true' EXIT
+fi
 python3 "$scripts/launch.py" "$phase" --root "$root"
 test "$(cat "$root/$phase/latest_checkpointed_iteration.txt")" = "$([[ $phase == teacher ]] && echo 19 || echo 11)"
 if [[ $phase == teacher ]]; then

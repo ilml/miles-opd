@@ -56,6 +56,8 @@ def render(phase, root):
             args[args.index(flag) + 1] = new
         args.extend(["--sglang-moe-runner-backend", "flashinfer_cutlass"])
     args.extend(["--wandb-team", TEAM])
+    if trigger := env.get("OPD_SAVE_TRIGGER"):
+        args.extend(["--save-trigger-sentinel", trigger])
     return args
 
 

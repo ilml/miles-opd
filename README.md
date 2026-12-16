@@ -66,6 +66,13 @@ Run these commands from the repository root in Slurm allocations.
    20 rollouts. For the H200-only teacher script the launcher maps 1×8 to
    2×4 and uses trtllm_mha and flashinfer_cutlass from the upstream Blackwell
    example. It keeps the teacher's 0.8 memory fraction and alltoall dispatcher.
+   Use the `batch` partition with a four-hour limit. The head requests one
+   supplementary save through Miles' `--save-trigger-sentinel` when about
+   75 minutes remain. It is consumed at the next completed update. Both
+   regular save and evaluation intervals remain 5. On timeout, verify the
+   published tracker and resubmit the same phase and output path. The
+   upstream scripts already set `--load` to that path. Associate each
+   pending student job with the new teacher job ID if a retry is needed.
 4. As soon as Slurm returns the teacher job ID, submit two separate jobs
    as in step 3 with `pure` and `grounded` in place of `teacher`. Set
    `--dependency=afterok:<teacher-job-id>` on both. They remain pending
@@ -81,7 +88,8 @@ Run these commands from the repository root in Slurm allocations.
    and `python3 reproduction/upload.py base` respectively in CPU jobs.
    For each published save, run `python3 reproduction/upload.py teacher 4`
    in a CPU job, replacing the phase and iteration. The teacher saves at
-   4, 9, 14, 19 and the students at 4, 9, 11. Add `--train-run-id ID`
+   4, 9, 14, 19 and the students at 4, 9, 11. Also archive recovery saves
+   by their actual zero-based iteration. Add `--train-run-id ID`
    for provenance and repeated `--log /path/to/completed.log` for text
    logs. The uploader checks each W&B artifact manifest after upload.
    To archive a job log independently of any checkpoint, use

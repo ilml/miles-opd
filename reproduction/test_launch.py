@@ -45,6 +45,18 @@ class LaunchTest(unittest.TestCase):
                 self.assertIn(str(root / "data/dapo_eval.jsonl"), config)
                 self.assertIn("opd_reward_mode: eval_math", config)
 
+    def test_external_save(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, OPD_SAVE_TRIGGER=""):
+            root = Path(tmp)
+            for phase in ("teacher", "pure", "grounded"):
+                args = render(phase, root)
+                trigger = str(root / "trigger")
+                with patch.dict(os.environ, OPD_SAVE_TRIGGER=trigger):
+                    requested = render(phase, root)
+                self.assertEqual(requested, [*args, "--save-trigger-sentinel", trigger])
+                self.assertEqual(requested[requested.index("--save-interval") + 1], "5")
+                self.assertEqual(requested[requested.index("--eval-interval") + 1], "5")
+
     def test_teacher_pin(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

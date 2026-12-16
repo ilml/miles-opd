@@ -240,8 +240,8 @@ def main():
     elif opts.logs_only:
         if opts.phase not in SAVES or opts.iteration is not None or not opts.log or not opts.train_run_id:
             parser.error("Use PHASE --logs-only --log PATH --train-run-id ID without an iteration")
-    elif opts.phase in SAVES and opts.iteration not in SAVES[opts.phase]:
-        parser.error(f"Choose a saved iteration in {SAVES[opts.phase]}")
+    elif opts.phase in SAVES and (opts.iteration is None or not 0 <= opts.iteration <= max(SAVES[opts.phase])):
+        parser.error("Choose an existing scheduled or recovery save by zero-based rollout ID")
     if opts.phase not in SAVES and opts.iteration is not None:
         parser.error("inputs and base have no iteration")
     os.umask(0o077)
