@@ -56,7 +56,9 @@ fi
 root=${OPD_ROOT:-/storage/miles-opd}
 test "$(cat "$root/models/Qwen3.5-35B-A3B_torch_dist/latest_checkpointed_iteration.txt")" = release
 if [[ $phase != teacher ]]; then
+    test "$(cat "$root/teacher/latest_checkpointed_iteration.txt")" = 19
     test "$(cat "$root/teacher-step5/latest_checkpointed_iteration.txt")" = 4
+    test "$root/teacher-step5/iter_0000004" -ef "$root/teacher/iter_0000004"
     test -s "$root/teacher-step5/iter_0000004/.metadata"
 fi
 ray start --head --port=1200 --ray-client-server-port=1201 --dashboard-port=8265 --include-dashboard=True "${ports[@]}"
@@ -79,3 +81,7 @@ ray.shutdown()
 PY
 python3 "$scripts/launch.py" "$phase" --root "$root"
 test "$(cat "$root/$phase/latest_checkpointed_iteration.txt")" = "$([[ $phase == teacher ]] && echo 19 || echo 11)"
+if [[ $phase == teacher ]]; then
+    # Publish exactly once before Slurm releases the two afterok dependencies.
+    python3 "$scripts/pin_teacher.py" --root "$root"
+fi

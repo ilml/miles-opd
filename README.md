@@ -66,14 +66,17 @@ Run these commands from the repository root in Slurm allocations.
    20 rollouts. For the H200-only teacher script the launcher maps 1×8 to
    2×4 and uses trtllm_mha and flashinfer_cutlass from the upstream Blackwell
    example. It keeps the teacher's 0.8 memory fraction and alltoall dispatcher.
-4. After the teacher has published its fifth update, run
-   `python3 reproduction/pin_teacher.py` once in a CPU job. The fixed parent
-   points to `teacher/iter_0000004`, with its own tracker. Miles saves by
-   zero-based rollout ID. The teacher keeps its own advancing tracker.
-5. Submit two separate jobs as in step 3 with `pure` and `grounded` in
-   place of `teacher`. Both use upstream phase2_gb200.sh with 12 rollouts,
+4. As soon as Slurm returns the teacher job ID, submit two separate jobs
+   as in step 3 with `pure` and `grounded` in place of `teacher`. Set
+   `--dependency=afterok:<teacher-job-id>` on both. They remain pending
+   until the teacher succeeds and can then overlap (16 GPUs total).
+5. On successful completion of all 20 rollouts the teacher head runs
+   `reproduction/pin_teacher.py` to publish a separate parent directory
+   pointing to `teacher/iter_0000004`, with its own tracker. Miles saves
+   by zero-based rollout ID. Both student jobs verify the final teacher
+   tracker (19) and the fixed fifth-update tracker (4) before launching.
+   Both use upstream phase2_gb200.sh with 12 rollouts,
    the original base student and the same fixed fifth-update teacher.
-   They can overlap with each other and the teacher (24 GPUs total).
 6. Archive the data and conversion with `python3 reproduction/upload.py inputs`
    and `python3 reproduction/upload.py base` respectively in CPU jobs.
    For each published save, run `python3 reproduction/upload.py teacher 4`
