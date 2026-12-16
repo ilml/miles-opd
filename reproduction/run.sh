@@ -1,0 +1,81 @@
+#!/bin/bash
+# Run on one Ray head and one worker, in a single GB300 NVLink domain.
+set -euo pipefail
+umask 077
+phase=${1:?teacher|pure|grounded}
+role=${2:?head|worker}
+case "$phase" in teacher|pure|grounded) ;; *) exit 2 ;; esac
+scripts=$(cd "$(dirname "$0")" && pwd)
+export MILES_DIR=${MILES_DIR:-$(cd "$scripts/.." && pwd)/.deps/miles}
+test -f "$MILES_DIR/train.py"
+cd "$MILES_DIR"
+source "$scripts/runtime.sh"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 RAY_USAGE_STATS_ENABLED=0
+export XDG_CACHE_HOME=/tmp/opd-$SLURM_JOB_ID
+export HF_HOME=$XDG_CACHE_HOME/hf HF_HUB_OFFLINE=1
+export WANDB_DIR=$XDG_CACHE_HOME/wandb WANDB_ENTITY=nvidia-nemo-framework WANDB_PROJECT=miles-opd
+export TRITON_CACHE_DIR=$XDG_CACHE_HOME/triton TORCH_EXTENSIONS_DIR=$XDG_CACHE_HOME/extensions
+export WANDB_CACHE_DIR=$XDG_CACHE_HOME/artifacts WANDB_DATA_DIR=$XDG_CACHE_HOME/data
+export CUDA_DEVICE_MAX_CONNECTIONS=1 NCCL_MNNVL_ENABLE=1 NCCL_NVLS_ENABLE=0
+export PROMETHEUS_PORT=9090
+unset WANDB_API_KEY RAY_ADDRESS
+mkdir -p "$WANDB_DIR" "$TRITON_CACHE_DIR"
+head_ip=$(getent ahostsv4 "$BRR_HEAD_NODE" | awk 'NR==1{print $1}')
+my_ip=$(getent ahostsv4 "$(hostname)" | awk 'NR==1{print $1}')
+test -n "$my_ip" && test -n "$head_ip"
+export NO_PROXY="localhost,127.0.0.1,$head_ip,$my_ip,$BRR_HEAD_NODE,$(hostname),${NO_PROXY:-}"
+export no_proxy=$NO_PROXY
+echo "Job $SLURM_JOB_ID, $phase $role, $(hostname), head=$BRR_HEAD_NODE"
+nvidia-smi --query-gpu=name,memory.total --format=csv
+python3 - <<'PY'
+import netrc
+assert netrc.netrc().authenticators("api.wandb.ai"), "Mount the user .netrc"
+PY
+ports=(
+  --min-worker-port=2000 --max-worker-port=2999
+  --node-manager-port=1302 --object-manager-port=1304 --runtime-env-agent-port=1306
+  --dashboard-agent-grpc-port=1308 --dashboard-agent-listen-port=1312 --metrics-export-port=1310
+  --num-gpus=4 --disable-usage-stats --node-ip-address="$my_ip"
+)
+if [[ $role == worker ]]; then
+    python3 - "$head_ip" <<'PY'
+import socket, sys, time
+deadline = time.monotonic() + 900
+while time.monotonic() < deadline:
+    try:
+        with socket.create_connection((sys.argv[1],1200),timeout=3):
+            break
+    except OSError:
+        time.sleep(3)
+else:
+    sys.exit("Head GCS unavailable")
+PY
+    exec ray start --address="$head_ip:1200" "${ports[@]}" --block
+fi
+[[ $role == head && $my_ip == "$head_ip" ]]
+root=${OPD_ROOT:-/storage/miles-opd}
+test "$(cat "$root/models/Qwen3.5-35B-A3B_torch_dist/latest_checkpointed_iteration.txt")" = release
+if [[ $phase != teacher ]]; then
+    test "$(cat "$root/teacher-step5/latest_checkpointed_iteration.txt")" = 4
+    test -s "$root/teacher-step5/iter_0000004/.metadata"
+fi
+ray start --head --port=1200 --ray-client-server-port=1201 --dashboard-port=8265 --include-dashboard=True "${ports[@]}"
+python3 - <<'PY'
+import ray, socket, time
+ray.init(address="auto")
+deadline = time.monotonic() + 900
+while time.monotonic() < deadline:
+    alive = [n for n in ray.nodes() if n["Alive"]]
+    if len(alive) == 2 and all(n["Resources"].get("GPU") == 4 for n in alive):
+        hosts = [socket.gethostbyaddr(n["NodeManagerAddress"])[0] for n in alive]
+        print("Ray ready on", hosts, flush=True)
+        if all(h.startswith("nvl72d") for h in hosts):
+            assert len({h.split("-")[0] for h in hosts}) == 1, hosts
+        break
+    time.sleep(5)
+else:
+    raise SystemExit("Expected two nodes with four GPUs per node")
+ray.shutdown()
+PY
+python3 "$scripts/launch.py" "$phase" --root "$root"
+test "$(cat "$root/$phase/latest_checkpointed_iteration.txt")" = "$([[ $phase == teacher ]] && echo 19 || echo 11)"
