@@ -12,7 +12,7 @@ from pin_teacher import pin
 
 class LaunchTest(unittest.TestCase):
     def test_recipes(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, WANDB_API_KEY="private-test-string",
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, OPD_PROFILE="gb", WANDB_API_KEY="private-test-string",
                                                             OPD_KL_COEF="0.9"):
             for phase in ("teacher", "pure", "grounded"):
                 root = Path(tmp)
@@ -44,6 +44,27 @@ class LaunchTest(unittest.TestCase):
                 config = (root / phase / "eval_dapo_heldout.yaml").read_text()
                 self.assertIn(str(root / "data/dapo_eval.jsonl"), config)
                 self.assertIn("opd_reward_mode: eval_math", config)
+
+    def test_single_node_upstream_variants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for profile in ("h200", "b200"):
+                for phase in ("teacher", "pure", "grounded"):
+                    with self.subTest(profile=profile, phase=phase), patch.dict(os.environ, OPD_PROFILE=profile):
+                        args = render(phase, Path(tmp))
+                        teacher = phase == "teacher"
+                        hopper = profile == "h200"
+                        expected = {
+                            "actor-num-nodes": "1", "actor-num-gpus-per-node": "8", "num-gpus-per-node": "8",
+                            "sglang-attention-backend": "fa3" if hopper else "trtllm_mha",
+                            "moe-token-dispatcher-type": "alltoall" if teacher or hopper else "flex",
+                            "sglang-mem-fraction-static": "0.8" if teacher or hopper else "0.7",
+                            "num-rollout": "20" if teacher else "12",
+                        }
+                        for key, value in expected.items():
+                            self.assertEqual(args[args.index("--" + key) + 1], value)
+                        self.assertEqual("--sglang-moe-runner-backend" in args, not hopper)
+                        self.assertEqual("--use-opd" in args, not teacher)
+                        self.assertNotIn("NCCL_MNNVL_ENABLE", str(args))
 
     def test_external_save(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, OPD_SAVE_TRIGGER=""):

@@ -1,16 +1,31 @@
-"""Materialize the pinned Docker Hub ARM64 OCI manifest in a fresh node-local workspace."""
+"""Materialize the native pinned Docker Hub OCI manifest in a fresh node-local workspace."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
+import platform
 import subprocess
 import time
 from urllib.request import Request, urlopen
 
-DIGEST = "sha256:5bdf935691e4c9d9b663d57af92360260070574ff65db4a9964aa58422007642"
+# Per-platform manifests for radixark/miles:dev-202612160139.
+MANIFESTS = {
+    "arm64": ("aarch64-linux-gnu", "sha256:5bdf935691e4c9d9b663d57af92360260070574ff65db4a9964aa58422007642"),
+    "amd64": ("x86_64-linux-gnu", "sha256:64754433b13e6fbdb0088c6e59109ca64e2015117860fdb89c36b326d964e361"),
+}
 BASE = "https://registry-1.docker.io/v2/radixark/miles/"
 MEDIA = "application/vnd.oci.image.manifest.v1+json"
 BLOBS = Path("oci/blobs/sha256")
+
+
+def image_info(machine):
+    machine = machine.lower()
+    arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(machine, machine)
+    if arch not in MANIFESTS:
+        raise SystemExit(f"No pinned Miles image for {machine}")
+    multiarch, digest = MANIFESTS[arch]
+    return arch, multiarch, digest
 
 
 def fetch(digest, manifest=False):
@@ -41,12 +56,19 @@ def fetch(digest, manifest=False):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image-info", action="store_true", help="Print native architecture, library triplet and digest")
+    args = parser.parse_args()
+    arch, multiarch, image_digest = image_info(platform.machine())
+    if args.image_info:
+        print(arch, multiarch, image_digest)
+        return
     BLOBS.mkdir(parents=True)
-    path = fetch(DIGEST, True)
+    path = fetch(image_digest, True)
     manifest = json.loads(path.read_text())
     assert manifest["mediaType"] == MEDIA
     config = json.loads(fetch(manifest["config"]["digest"]).read_text())
-    assert config["architecture"] == "arm64"
+    assert config["architecture"] == arch
     cfg = config["config"]
     assert cfg["Entrypoint"] == ["/opt/nvidia/nvidia_entrypoint.sh"] and not cfg.get("Volumes")
     assert cfg["WorkingDir"] == "/root/" and not cfg.get("Cmd")
@@ -57,7 +79,7 @@ def main():
         for digest, output in zip(layers, pool.map(fetch, layers), strict=True):
             assert output.stat().st_size == layers[digest]
     Path("oci/oci-layout").write_text(json.dumps({"imageLayoutVersion": "1.0.0"}))
-    ref = {"mediaType": MEDIA, "digest": DIGEST, "size": path.stat().st_size,
+    ref = {"mediaType": MEDIA, "digest": image_digest, "size": path.stat().st_size,
            "annotations": {"org.opencontainers.image.ref.name": "miles"}}
     Path("oci/index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [ref]}))
     print("Verified all OCI blobs. Unpacking locally.")
@@ -67,7 +89,7 @@ def main():
     (etc / "environment").write_text("".join(f"{entry}\n" for entry in cfg["Env"]))
     (etc / "fstab").write_text("")
     (etc / "rc.local").write_text("")
-    (etc / "rc").write_text(f"""# enroot-provenance: docker://registry-1.docker.io#radixark/miles@{DIGEST}
+    (etc / "rc").write_text(f"""# enroot-provenance: docker://registry-1.docker.io#radixark/miles@{image_digest}
 cd /root && unset OLDPWD || exit 1
 if [ -s /etc/rc.local ]; then . /etc/rc.local; fi
 exec /opt/nvidia/nvidia_entrypoint.sh "$@"

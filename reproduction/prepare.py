@@ -17,14 +17,21 @@ EXAMPLE = MILES / "examples/on_policy_distillation/qwen3_5_35b_selfdistill"
 
 
 def fetch(url, dest, size, digest, lfs=True):
+    def hasher():
+        return hashlib.sha256() if lfs else hashlib.sha1(f"blob {size}\0".encode())
+
     if dest.exists():
-        if dest.stat().st_size != size:
-            raise ValueError(dest)
+        check = hasher()
+        with dest.open("rb") as src:
+            while chunk := src.read(8 << 20):
+                check.update(chunk)
+            if src.tell() != size or check.hexdigest() != digest:
+                raise ValueError(f"Existing file does not match pinned input: {dest}")
         return
     for attempt in range(5):
         part = dest.with_suffix(dest.suffix + f".{os.getpid()}.{attempt}.partial")
         try:
-            check = hashlib.sha256() if lfs else hashlib.sha1(f"blob {size}\0".encode())
+            check = hasher()
             with urllib.request.urlopen(url, timeout=150) as src, part.open("xb") as out:
                 while chunk := src.read(8 << 20):
                     check.update(chunk)

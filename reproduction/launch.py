@@ -1,4 +1,4 @@
-"""Run the upstream Qwen3.5 self-distillation scripts inside a two-node GB300 Ray job."""
+"""Render the pinned upstream launchers for an eight-GPU Ray allocation."""
 import argparse
 import json
 import os
@@ -13,13 +13,18 @@ TEAM = "nvidia-nemo-framework"
 
 def render(phase, root):
     teacher = phase == "teacher"
-    script = EXAMPLE / ("phase1_rlvr_teacher.sh" if teacher else "phase2_gb200.sh")
     env = dict(os.environ)
+    profile = env.get("OPD_PROFILE", "gb")
+    if profile not in {"gb", "h200", "b200"}:
+        raise ValueError(f"Unknown OPD_PROFILE {profile!r}")
+    nodes, gpus = ("2", "4") if profile == "gb" else ("1", "8")
+    student_script = "phase2_opd_selfdistill.sh" if profile == "h200" else "phase2_gb200.sh"
+    script = EXAMPLE / ("phase1_rlvr_teacher.sh" if teacher else student_script)
     for key in ("WANDB_API_KEY", "OPD_KL_COEF", "RAY_ADDRESS"):
         env.pop(key, None)
     env.update(MILES_DIR=str(MILES), EXAMPLE_DIR=str(EXAMPLE), MODEL_DIR=str(root / "models"),
                DATA_DIR=str(root / "data"), OUTPUT_DIR=str(root / phase),
-               TEACHER_LOAD=str(root / "teacher-step5"), ACTOR_NUM_NODES="2", GPUS_PER_NODE="4",
+               TEACHER_LOAD=str(root / "teacher-step5"), ACTOR_NUM_NODES=nodes, GPUS_PER_NODE=gpus,
                MODE=phase, UPSTREAM_SCRIPT=str(script))
     # Capture argv before actually submitting. Never give the xtrace-enabled scripts a key.
     with subprocess.Popen(["bash", "-c", r'''
@@ -39,17 +44,18 @@ def render(phase, root):
     runtime = json.loads(args[pos].split("=", 1)[1])
     variables = runtime["env_vars"]
     assert variables.pop("WANDB_API_KEY") == ""
-    variables.update(NCCL_NVLS_ENABLE="0", NCCL_MNNVL_ENABLE="1", PROMETHEUS_PORT="9090",
-                     WANDB_ENTITY=TEAM, WANDB_PROJECT="miles-opd")
+    variables.update(PROMETHEUS_PORT="9090", WANDB_ENTITY=TEAM, WANDB_PROJECT="miles-opd")
+    if profile == "gb":
+        variables.update(NCCL_NVLS_ENABLE="0", NCCL_MNNVL_ENABLE="1")
     megatron = Path(env.get("MEGATRON_PATH", "/root/Megatron-LM"))
     variables["PYTHONPATH"] = f"{MILES}:{megatron}:{megatron.parent}/torchtitan"
     args[pos] = "--runtime-env-json=" + json.dumps(runtime)
-    if teacher:
+    if teacher and profile != "h200":
         # Upstream only provides a Blackwell launcher for Phase 2.
         for flag, old, new in (
-            ("--actor-num-nodes", "1", "2"),
-            ("--actor-num-gpus-per-node", "8", "4"),
-            ("--num-gpus-per-node", "8", "4"),
+            ("--actor-num-nodes", "1", nodes),
+            ("--actor-num-gpus-per-node", "8", gpus),
+            ("--num-gpus-per-node", "8", gpus),
             ("--sglang-attention-backend", "fa3", "trtllm_mha"),
         ):
             assert args.count(flag) == 1 and args[args.index(flag) + 1] == old
